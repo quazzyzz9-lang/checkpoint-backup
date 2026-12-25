@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ro"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Checkpoint Backup</title>
+<style>
+body{font:16px system-ui;background:#eef2f7;color:#182436;margin:0}main{max-width:900px;margin:30px auto;padding:0 20px}h1{margin-bottom:4px}p{line-height:1.5}.card{background:white;padding:20px;border-radius:14px;margin:16px 0;box-shadow:0 2px 12px #14263b18}label{display:block;font-weight:650;margin:14px 0 5px}textarea{box-sizing:border-box;width:100%;min-height:90px;padding:10px;font:inherit;border:1px solid #a8b5c4;border-radius:8px;resize:vertical}button{font:inherit;padding:9px 13px;margin:4px 4px 4px 0;border:1px solid #65788d;border-radius:8px;background:#f3f7fb;cursor:pointer}button:hover{background:#dceaf8}.notice{border-left:4px solid #dc8b24}small{color:#44566b}li{margin:8px 0}#status,#fileStatus{font-weight:600}
+</style></head><body><main>
+<h1>Checkpoint Backup</h1><p>Taskuri, progres și puncte de reluare, păstrate local.</p>
+<div class="card notice"><strong>Limită importantă:</strong> aplicația nu citește automat conversația sau memoria Skydive și nu poate anticipa un crash. Skydive sau utilizatorul trebuie să actualizeze câmpurile în timpul lucrului. Salvarea automată protejează doar ce a fost introdus aici.</div>
+<div class="card"><label for="tasks">Taskuri active și în așteptare</label><textarea id="tasks" placeholder="Un task pe rând, cu starea lui"></textarea>
+<label for="progress">Progres și decizii</label><textarea id="progress"></textarea>
+<label for="next">Următorul pas</label><textarea id="next"></textarea>
+<label for="where">Locuri și fișiere relevante</label><textarea id="where"></textarea>
+<p id="status" role="status"></p><button id="checkpoint">Punct de reluare acum</button><button id="export">Exportă backup JSON</button><label for="import">Importă backup JSON</label><input id="import" type="file" accept=".json,application/json"></div>
+<div class="card"><h2>Fișier sincronizat</h2><p>Opțional: alege un fișier nou. Cât timp pagina rămâne deschisă, modificările sunt scrise în el. La reîncărcare, conexiunea trebuie refăcută. Importă mai întâi fișierul dacă vrei să-l recuperezi: reconectarea îl suprascrie cu starea din pagină.</p><button id="connect">Alege fișierul de backup</button><p id="fileStatus">Niciun fișier conectat.</p><small>Stocarea browserului poate fi ștearsă; păstrează și un export. Niciuna dintre metode nu garantează recuperarea modificărilor nesalvate sau a unui crash brusc.</small></div>
+<div class="card"><h2>Istoric de puncte</h2><p>Cel mult 20 de versiuni. Restaurează una pentru a relua; starea curentă este păstrată în istoric înainte de restaurare.</p><ol id="history"></ol></div>
+<script>
+const ids=['tasks','progress','next','where'], key='checkpoint-backup-v1', $=id=>document.getElementById(id);
+const blank=()=>Object.fromEntries(ids.map(id=>[id,'']));
+const validData=d=>d&&ids.every(id=>typeof d[id]==='string'&&d[id].length<=20000);
+const valid=o=>o&&o.version===1&&validData(o.draft)&&Array.isArray(o.history)&&o.history.length<=20&&o.history.every(h=>h&&typeof h.time==='string'&&validData(h.data));
+let db={version:1,draft:blank(),history:[]}, fileHandle=null, fileTimer, snapTimer, writes=Promise.resolve(), loadError='';
+try{const s=localStorage.getItem(key);if(s){const v=JSON.parse(s);if(valid(v))db=v;else loadError='Datele locale nu au formatul așteptat.'}}catch(e){loadError='Stocarea locală nu a putut fi citită.'}
+const read=()=>Object.fromEntries(ids.map(id=>[id,$(id).value]));
+const fill=d=>ids.forEach(id=>$(id).value=d[id]);
+const stamp=()=>new Date().toLocaleString('ro-RO');
+function syncFile(){
+const h=fileHandle;if(!h)return;const data=JSON.stringify(db,null,2);
+$('fileStatus').textContent='Sincronizare în curs...';
+writes=writes.then(async()=>{const w=await h.createWritable();await w.write(data);await w.close();if(fileHandle===h)$('fileStatus').textContent='Fișier sincronizat: '+stamp()}).catch(e=>{if(fileHandle===h){fileHandle=null;$('fileStatus').textContent='Eroare la scriere; exportă o copie.'}});
+}
+function persist(){try{localStorage.setItem(key,JSON.stringify(db));$('status').textContent='Ciornă salvată în browser: '+stamp()}catch(e){$('status').textContent='Eroare: ciorna nu a fost salvată în browser. Exportă o copie.'}clearTimeout(fileTimer);if(fileHandle)fileTimer=setTimeout(syncFile,1000)}
+function capture(){db.draft=read();if(!db.history[0]||JSON.stringify(db.history[0].data)!==JSON.stringify(db.draft)){db.history.unshift({time:new Date().toISOString(),data:{...db.draft}});db.history=db.history.slice(0,20)}persist();render()}
+function render(){const list=$('history');list.replaceChildren();db.history.forEach(h=>{const li=document.createElement('li'),b=document.createElement('button');b.textContent='Restaurează';b.onclick=()=>{const d={...h.data};capture();db.draft=d;fill(d);persist();render()};li.append(document.createTextNode(new Date(h.time).toLocaleString('ro-RO')+' '),b);list.append(li)});if(!db.history.length)list.textContent='Încă nu există puncte.'}
+ids.forEach(id=>$(id).addEventListener('input',()=>{db.draft=read();persist();clearTimeout(snapTimer);snapTimer=setTimeout(capture,2000)}));
+setInterval(capture,30000);
+$('checkpoint').onclick=capture;
+$('export').onclick=()=>{capture();const blob=new Blob([JSON.stringify(db,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='checkpoint-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),10000)};
+$('import').onchange=async e=>{
+const f=e.target.files[0];if(!f)return;
+try{if(f.size>4000000)throw Error();const v=JSON.parse(await f.text());if(!valid(v))throw Error();
+clearTimeout(fileTimer);fileHandle=null;$('fileStatus').textContent='Deconectat după import. Reconectează doar după verificare.';
+capture();const old=db.history[0];db={version:1,draft:{...v.draft},history:[...v.history.slice(0,19),old].filter(Boolean)};
+fill(db.draft);persist();render();$('status').textContent='Backup importat și salvat în browser. Verifică datele.';
+}catch(err){alert('Fișier invalid sau prea mare. Datele curente nu au fost înlocuite.')}e.target.value='';
+};
+$('connect').onclick=async()=>{
+if(!window.showSaveFilePicker){$('fileStatus').textContent='Browserul nu oferă sincronizare cu un fișier. Folosește exportul JSON.';return}
+try{const h=await window.showSaveFilePicker({suggestedName:'checkpoint-live.json',types:[{description:'Backup JSON',accept:{'application/json':['.json']}}]});fileHandle=h;capture();clearTimeout(fileTimer);syncFile()}catch(e){$('fileStatus').textContent='Fișierul nu a fost conectat.'}
+};
+ids.forEach(id=>$(id).maxLength=20000);fill(db.draft);render();$('status').textContent=loadError||'Ciorna locală este încărcată. Modificările se salvează automat.';
+</script></main></body></html>
